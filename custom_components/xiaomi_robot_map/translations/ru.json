@@ -11,7 +11,7 @@
       },
       "cloud": {
         "title": "Аккаунт Xiaomi",
-        "description": "Войдите в аккаунт Mi Home, к которому привязан робот.\n\n**Если Xiaomi циклически просит капчу** — выберите способ входа «Токен из браузера (без капчи)» и вставьте пару `userId:passToken` из cookies `account.xiaomi.com` (браузер → DevTools → Application → Cookies). Пароль тогда не нужен.\n\n{detail}",
+        "description": "Войдите в аккаунт Mi Home, к которому привязан робот.\n\n**Если Xiaomi циклически просит капчу** — выберите способ входа «Токен из браузера (без капчи)»: [откройте account.xiaomi.com](https://account.xiaomi.com/) в браузере, войдите в аккаунт Mi Home, нажмите `F12` → **Application** → **Cookies** → `https://account.xiaomi.com` (в Firefox: **Storage** → **Cookies**) и скопируйте значения `userId` и `passToken`. Вставьте их одной строкой `userId:passToken` — пароль не нужен. Повторите после каждого выхода из аккаунта в браузере.\n\n{detail}",
         "data": {
           "login_method": "Способ входа",
           "username": "Логин Mi Home (телефон или e-mail)",
@@ -62,11 +62,16 @@
       },
       "reauth_confirm": {
         "title": "Повторная авторизация",
-        "description": "Облако Xiaomi отклонило сохранённые данные. Введите актуальный пароль.\n\n{detail}",
+        "description": "Облако Xiaomi отклонило сохранённые данные. Выберите способ входа ниже.\n\n**Токен из браузера (без капчи):** [откройте account.xiaomi.com](https://account.xiaomi.com/) в браузере, войдите в аккаунт Mi Home, к которому привязан робот, затем нажмите `F12` → **Application** → **Cookies** → `https://account.xiaomi.com` (в Firefox: **Storage** → **Cookies**). В колонке **Value** скопируйте значения cookies `userId` и `passToken` и введите их одной строкой `userId:passToken` (например `1234567890:AbCdEf...`). Пароль не требуется. Повторяйте эти шаги после каждого выхода из аккаунта в браузере — токен привязан к сессии браузера.\n\nЕсли токен из браузера недоступен, выберите вход по логину и паролю.\n\n{detail}",
         "data": {
+          "login_method": "Способ входа",
           "username": "Аккаунт Mi Home (e-mail / телефон)",
           "password": "Пароль",
+          "pass_token": "Токен userId:passToken",
           "country": "Регион облака"
+        },
+        "data_description": {
+          "pass_token": "Два значения cookies с account.xiaomi.com через двоеточие."
         }
       }
     },

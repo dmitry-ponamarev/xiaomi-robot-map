@@ -171,6 +171,7 @@ class XiaomiRobotMapConfigFlow(ConfigFlow, domain=DOMAIN):
         self._auth: dict[str, str] = {}
         self._devices: list[CloudDevice] = []
         self._reauth_entry: ConfigEntry | None = None
+        self._reauth_mode = False
         # Kept between the captcha form and its answer: the captcha is bound to
         # the cookies of the session that requested it.
         self._pending_client: XiaomiCloudClient | None = None
@@ -210,7 +211,7 @@ class XiaomiRobotMapConfigFlow(ConfigFlow, domain=DOMAIN):
                 vol.Optional(CONF_PASSWORD, default=""): TextSelector(
                     TextSelectorConfig(type=TextSelectorType.PASSWORD, autocomplete="current-password")
                 ),
-                vol.Optional(CONF_PASS_TOKEN, default=""): TextSelector(
+                vol.Optional(CONF_PASS_TOKEN, default=defaults.get(CONF_PASS_TOKEN, "")): TextSelector(
                     TextSelectorConfig(type=TextSelectorType.PASSWORD)
                 ),
                 vol.Required(CONF_COUNTRY, default=defaults.get(CONF_COUNTRY, DEFAULT_COUNTRY)): SelectSelector(
@@ -220,6 +221,91 @@ class XiaomiRobotMapConfigFlow(ConfigFlow, domain=DOMAIN):
                     )
                 ),
             }
+        )
+
+    def _parse_auth(
+        self, user_input: dict[str, Any], current: dict[str, Any] | None = None
+    ) -> tuple[dict[str, str], dict[str, str], str]:
+        """Build login data from a submitted form.
+
+        Used by both the initial setup and the reauthentication step so a browser
+        token works in both places. ``CONF_PASS_TOKEN`` is always reset first: a
+        stale token would otherwise keep the runtime client on an expired
+        browser session even after switching back to the password method.
+        """
+        current = current or {}
+        username = str(user_input.get(CONF_USERNAME) or current.get(CONF_USERNAME) or "").strip()
+        password = str(user_input.get(CONF_PASSWORD) or "")
+        country = str(user_input.get(CONF_COUNTRY) or current.get(CONF_COUNTRY) or DEFAULT_COUNTRY)
+        method = str(
+            user_input.get(CONF_LOGIN_METHOD)
+            or current.get(CONF_LOGIN_METHOD)
+            or LOGIN_METHOD_PASSWORD
+        )
+        auth: dict[str, str] = {
+            CONF_USERNAME: username,
+            CONF_PASSWORD: password,
+            CONF_COUNTRY: country,
+            CONF_LOGIN_METHOD: method,
+            CONF_PASS_TOKEN: "",
+        }
+        errors: dict[str, str] = {}
+        detail = ""
+        if method == LOGIN_METHOD_TOKEN:
+            user_id, pass_token = _split_pass_token(
+                str(user_input.get(CONF_PASS_TOKEN) or ""), username
+            )
+            if user_id and pass_token:
+                auth[CONF_USER_ID] = user_id
+                auth[CONF_PASS_TOKEN] = pass_token
+            else:
+                errors["base"] = "invalid_format"
+                detail = (
+                    "Нужна пара `userId:passToken` из cookies `account.xiaomi.com`. "
+                    "Откройте https://account.xiaomi.com/ в браузере, войдите в аккаунт "
+                    "Mi Home и скопируйте значения `userId` и `passToken` "
+                    "(F12 → Application → Cookies)."
+                )
+        elif not username or not password:
+            errors["base"] = "invalid_auth"
+            detail = "Укажите логин и пароль либо выберите вход по токену."
+        return auth, errors, detail
+
+    def _auth_form_defaults(self) -> dict[str, Any] | None:
+        """Values to prefill an auth form that was reached from reauth/captcha."""
+        if self._reauth_mode and self._reauth_entry is not None:
+            return dict(self._reauth_entry.data)
+        return None
+
+    def _finish_reauth(self, auth: dict[str, str]) -> ConfigFlowResult:
+        """Save fresh credentials on the existing entry and close the flow."""
+        entry = self._reauth_entry
+        if entry is None:
+            return self.async_abort(reason="reauth_failed")
+        device = next(
+            (item for item in self._devices if item.device_id == entry.data.get(CONF_DEVICE_ID)),
+            None,
+        )
+        new_data = {**entry.data, **auth}
+        if device is not None:
+            new_data.update({CONF_TOKEN: device.token, CONF_MODEL: device.model})
+        self.hass.config_entries.async_update_entry(entry, data=new_data)
+        drop_captcha(self.hass, self.flow_id)
+        return self.async_abort(reason="reauth_successful")
+
+    async def _async_finish_login(self) -> ConfigFlowResult:
+        """A successful login either refreshes an entry or starts a new one."""
+        if self._reauth_mode:
+            return self._finish_reauth(self._auth)
+        return await self.async_step_device()
+
+    def _auth_error_form(self, err: XiaomiAuthError) -> ConfigFlowResult:
+        """Show the right auth form when a login attempt was rejected."""
+        return self.async_show_form(
+            step_id="reauth_confirm" if self._reauth_mode else "cloud",
+            data_schema=self._auth_schema(self._auth_form_defaults()),
+            errors={"base": "invalid_auth"},
+            description_placeholders={"detail": _auth_detail(err)},
         )
 
     async def _async_login_and_get_devices(
@@ -293,31 +379,7 @@ class XiaomiRobotMapConfigFlow(ConfigFlow, domain=DOMAIN):
         errors: dict[str, str] = {}
         detail = ""
         if user_input is not None:
-            username = str(user_input.get(CONF_USERNAME) or "").strip()
-            password = str(user_input.get(CONF_PASSWORD) or "")
-            method = str(user_input.get(CONF_LOGIN_METHOD) or LOGIN_METHOD_PASSWORD)
-            auth: dict[str, str] = {
-                CONF_USERNAME: username,
-                CONF_PASSWORD: password,
-                CONF_COUNTRY: str(user_input.get(CONF_COUNTRY) or DEFAULT_COUNTRY),
-                CONF_LOGIN_METHOD: method,
-            }
-            if method == LOGIN_METHOD_TOKEN:
-                user_id, pass_token = _split_pass_token(
-                    str(user_input.get(CONF_PASS_TOKEN) or ""), username
-                )
-                if user_id and pass_token:
-                    auth[CONF_USER_ID] = user_id
-                    auth[CONF_PASS_TOKEN] = pass_token
-                else:
-                    errors["base"] = "invalid_format"
-                    detail = (
-                        "Нужна пара `userId:passToken` из cookies account.xiaomi.com "
-                        "(DevTools → Application → Cookies)."
-                    )
-            elif not username or not password:
-                errors["base"] = "invalid_auth"
-                detail = "Укажите логин и пароль либо выберите вход по токену."
+            auth, errors, detail = self._parse_auth(user_input)
             if errors:
                 return self.async_show_form(
                     step_id="cloud",
@@ -381,16 +443,11 @@ class XiaomiRobotMapConfigFlow(ConfigFlow, domain=DOMAIN):
                 return await self.async_step_two_factor()
             except XiaomiAuthError as err:
                 await self._release_client()
-                return self.async_show_form(
-                    step_id="cloud",
-                    data_schema=self._auth_schema(None),
-                    errors={"base": "invalid_auth"},
-                    description_placeholders={"detail": _auth_detail(err)},
-                )
+                return self._auth_error_form(err)
             except XiaomiCloudError as err:
                 return await self._async_show_captcha({"base": "cannot_connect"}, str(err))
             else:
-                return await self.async_step_device()
+                return await self._async_finish_login()
 
         return await self._async_new_challenge({"base": "invalid_captcha"})
 
@@ -406,16 +463,11 @@ class XiaomiRobotMapConfigFlow(ConfigFlow, domain=DOMAIN):
             return await self.async_step_two_factor()
         except XiaomiAuthError as err:
             await self._release_client()
-            return self.async_show_form(
-                step_id="cloud",
-                data_schema=self._auth_schema(None),
-                errors={"base": "invalid_auth"},
-                description_placeholders={"detail": _auth_detail(err)},
-            )
+            return self._auth_error_form(err)
         except XiaomiCloudError as err:
             return await self._async_show_captcha({"base": "cannot_connect"}, str(err))
         else:
-            return await self.async_step_device()
+            return await self._async_finish_login()
         return await self._async_show_captcha(errors)
 
     async def _async_show_captcha(self, errors: dict[str, str], detail: str = "") -> ConfigFlowResult:
@@ -460,13 +512,15 @@ class XiaomiRobotMapConfigFlow(ConfigFlow, domain=DOMAIN):
                 self._two_factor_url = err.url
                 errors["base"] = "two_factor"
             except XiaomiAuthError as err:
+                if self._reauth_mode:
+                    return self._auth_error_form(err)
                 errors["base"] = "invalid_auth"
                 detail = _auth_detail(err)
             except XiaomiCloudError as err:
                 errors["base"] = "cannot_connect"
                 detail = str(err)
             else:
-                return await self.async_step_device()
+                return await self._async_finish_login()
 
         return self.async_show_form(
             step_id="two_factor",
@@ -702,43 +756,34 @@ class XiaomiRobotMapConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_reauth(self, entry_data: dict[str, Any]) -> ConfigFlowResult:
         """Start the reauthentication flow."""
         self._reauth_entry = self.hass.config_entries.async_get_entry(self.context["entry_id"])
+        self._reauth_mode = True
         return await self.async_step_reauth_confirm()
 
     async def async_step_reauth_confirm(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """Ask for new credentials."""
+        """Ask for a fresh password or for the browser token pair."""
         errors: dict[str, str] = {}
         detail = ""
         entry = self._reauth_entry
         defaults = dict(entry.data) if entry else {}
         if user_input is not None:
-            auth = {
-                CONF_USERNAME: str(user_input[CONF_USERNAME]).strip(),
-                CONF_PASSWORD: str(user_input[CONF_PASSWORD]),
-                CONF_COUNTRY: str(user_input[CONF_COUNTRY]),
-            }
-            try:
-                await self._async_login_and_get_devices(auth)
-            except XiaomiCaptchaRequired as err:
-                errors["base"] = "captcha_required"
-                detail = _auth_detail(err)
-            except XiaomiAuthError as err:
-                errors["base"] = "invalid_auth"
-                detail = _auth_detail(err)
-            except XiaomiCloudError as err:
-                errors["base"] = "cannot_connect"
-                detail = str(err)
-            else:
-                if entry is None:
-                    return self.async_abort(reason="reauth_failed")
-                device = next(
-                    (item for item in self._devices if item.device_id == entry.data.get(CONF_DEVICE_ID)),
-                    None,
-                )
-                new_data = {**entry.data, **auth}
-                if device is not None:
-                    new_data.update({CONF_TOKEN: device.token, CONF_MODEL: device.model})
-                self.hass.config_entries.async_update_entry(entry, data=new_data)
-                return self.async_abort(reason="reauth_successful")
+            auth, errors, detail = self._parse_auth(user_input, defaults)
+            if not errors:
+                try:
+                    await self._async_login_and_get_devices(auth)
+                except XiaomiCaptchaRequired as err:
+                    self._captcha_url = err.url
+                    return await self.async_step_captcha()
+                except XiaomiTwoFactorRequired as err:
+                    self._two_factor_url = err.url
+                    return await self.async_step_two_factor()
+                except XiaomiAuthError as err:
+                    errors["base"] = "invalid_auth"
+                    detail = _auth_detail(err)
+                except XiaomiCloudError as err:
+                    errors["base"] = "cannot_connect"
+                    detail = str(err)
+                else:
+                    return self._finish_reauth(auth)
 
         return self.async_show_form(
             step_id="reauth_confirm",

@@ -10,7 +10,7 @@
       },
       "cloud": {
         "title": "Xiaomi account",
-        "description": "Sign in with the Mi Home account that owns the robot.\n\n**If Xiaomi keeps asking for a captcha**, pick the browser-token method and paste the `userId:passToken` pair from the `account.xiaomi.com` cookies (browser → DevTools → Application → Cookies). No password is needed then.\n\n{detail}",
+        "description": "Sign in with the Mi Home account that owns the robot.\n\n**If Xiaomi keeps asking for a captcha**, pick the browser-token method: [open account.xiaomi.com](https://account.xiaomi.com/) in your browser, sign in to the Mi Home account, press `F12` → **Application** → **Cookies** → `https://account.xiaomi.com` (Firefox: **Storage** → **Cookies**) and copy the values of `userId` and `passToken`. Enter them together as `userId:passToken` — no password is needed. Repeat this after every browser logout.\n\n{detail}",
         "data": {
           "login_method": "Sign-in method",
           "username": "Mi Home login (phone or e-mail)",
@@ -61,11 +61,16 @@
       },
       "reauth_confirm": {
         "title": "Re-authenticate",
-        "description": "The Xiaomi cloud rejected the stored credentials. Enter the current password.\n\n{detail}",
+        "description": "The Xiaomi cloud rejected the stored credentials. Choose a sign-in method below.\n\n**Browser token (no captcha):** [open account.xiaomi.com](https://account.xiaomi.com/) in your browser, sign in to the Mi Home account that owns the robot, then press `F12` → **Application** → **Cookies** → `https://account.xiaomi.com` (Firefox: **Storage** → **Cookies**). Copy the **Value** of the `userId` and `passToken` cookies and enter them together as `userId:passToken` (for example `1234567890:AbCdEf...`). A password is not needed. Repeat these steps after every browser logout — the token belongs to the browser session.\n\nIf the browser token is not available, choose login and password instead.\n\n{detail}",
         "data": {
+          "login_method": "Sign-in method",
           "username": "Mi Home account (e-mail / phone)",
           "password": "Password",
+          "pass_token": "userId:passToken token",
           "country": "Cloud region"
+        },
+        "data_description": {
+          "pass_token": "Two cookie values from account.xiaomi.com separated by a colon."
         }
       }
     },

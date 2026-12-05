@@ -13,13 +13,16 @@ from custom_components.xiaomi_robot_map.const import (
     CONF_HOST,
     CONF_LAYERS,
     CONF_LOCAL_KIND,
+    CONF_LOGIN_METHOD,
     CONF_MAP_NAME,
+    CONF_PASS_TOKEN,
     CONF_PASSWORD,
     CONF_SCALE,
     CONF_SCAN_INTERVAL,
     CONF_SOURCE,
     CONF_TOKEN,
     CONF_URL,
+    CONF_USER_ID,
     CONF_USERNAME,
     DOMAIN,
 )
@@ -531,3 +534,78 @@ async def test_reauth_flow(hass, config_entry, monkeypatch) -> None:
     assert result["type"] == "abort"
     assert result["reason"] == "reauth_successful"
     assert config_entry.data[CONF_TOKEN] == "f" * 32
+
+
+async def test_reauth_with_browser_token(hass, config_entry, monkeypatch) -> None:
+    """Reauth accepts a fresh userId:passToken pair and stores it on the entry."""
+    config_entry.add_to_hass(hass)
+    hass.config_entries.async_update_entry(
+        config_entry,
+        data={**config_entry.data, CONF_LOGIN_METHOD: "token", CONF_PASS_TOKEN: "expired"},
+    )
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": "reauth", "entry_id": config_entry.entry_id, "unique_id": config_entry.unique_id},
+    )
+    assert result["step_id"] == "reauth_confirm"
+
+    seen: dict[str, str] = {}
+
+    async def _token(self, user_id, pass_token):
+        seen["user_id"] = user_id
+        seen["pass_token"] = pass_token
+        self._service_token = "service-token"
+        self._user_id = user_id
+
+    monkeypatch.setattr(
+        "custom_components.xiaomi_robot_map.cloud.XiaomiCloudClient.async_login_with_token", _token
+    )
+
+    async def _devices(self, countries=None):
+        return [
+            CloudDevice(
+                device_id="3123456789",
+                name="Robot Vacuum",
+                model="roborock.vacuum.s5",
+                token="f" * 32,
+                country="de",
+                user_id="42",
+            )
+        ]
+
+    monkeypatch.setattr("custom_components.xiaomi_robot_map.cloud.XiaomiCloudClient.async_get_devices", _devices)
+
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {
+            **USER_INPUT,
+            CONF_PASSWORD: "",
+            CONF_LOGIN_METHOD: "token",
+            CONF_PASS_TOKEN: " 1234567890:AbCdEf ",
+        },
+    )
+    assert result["type"] == "abort"
+    assert result["reason"] == "reauth_successful"
+    assert seen == {"user_id": "1234567890", "pass_token": "AbCdEf"}
+    assert config_entry.data[CONF_LOGIN_METHOD] == "token"
+    assert config_entry.data[CONF_PASS_TOKEN] == "AbCdEf"
+    assert config_entry.data[CONF_USER_ID] == "1234567890"
+    assert config_entry.data[CONF_TOKEN] == "f" * 32
+
+
+async def test_reauth_token_needs_the_full_pair(hass, config_entry) -> None:
+    """An empty browser token is rejected before any login attempt."""
+    config_entry.add_to_hass(hass)
+    hass.config_entries.async_update_entry(
+        config_entry, data={**config_entry.data, CONF_LOGIN_METHOD: "token"}
+    )
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": "reauth", "entry_id": config_entry.entry_id, "unique_id": config_entry.unique_id},
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {**USER_INPUT, CONF_PASSWORD: "", CONF_LOGIN_METHOD: "token", CONF_PASS_TOKEN: ""},
+    )
+    assert result["step_id"] == "reauth_confirm"
+    assert result["errors"] == {"base": "invalid_format"}

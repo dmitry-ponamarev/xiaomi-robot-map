@@ -24,7 +24,7 @@ CONFIG_STEPS: dict[str, list[str]] = {
     "local": ["url"],
     "device": ["device_id", "host"],
     "manual": ["host", "token"],
-    "reauth_confirm": ["username", "password"],
+    "reauth_confirm": ["login_method", "username", "password", "pass_token", "country"],
 }
 
 ERRORS = [
@@ -82,6 +82,22 @@ def test_captcha_description_links_to_the_image(lang: str) -> None:
 def test_two_factor_description_has_url(lang: str) -> None:
     description = _load(lang)["config"]["step"]["two_factor"]["description"]
     assert "{url}" in description
+
+
+@pytest.mark.parametrize("lang", ["ru", "en"])
+def test_browser_token_link_and_instructions(lang: str) -> None:
+    """Both sign-in forms open the Xiaomi account page and explain the cookies."""
+    steps = _load(lang)["config"]["step"]
+    for step in ("cloud", "reauth_confirm"):
+        description = steps[step]["description"]
+        assert "](https://account.xiaomi.com/)" in description, step
+        assert "userId" in description, step
+        assert "passToken" in description, step
+        assert "F12" in description, step
+        assert "Cookies" in description, step
+
+    assert "{detail}" in steps["reauth_confirm"]["description"]
+    assert "pass_token" in steps["reauth_confirm"]["data_description"]
 
 
 def test_english_matches_strings_json() -> None:
