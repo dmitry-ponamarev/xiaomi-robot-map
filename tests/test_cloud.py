@@ -9,6 +9,7 @@ import pytest
 
 from custom_components.xiaomi_robot_map.cloud import (
     CloudDevice,
+    XiaomiCaptchaRequired,
     XiaomiCloudClient,
     _api_url,
     _decrypt_rc4,
@@ -34,6 +35,44 @@ class DummySession:
 
     async def close(self) -> None:
         self.closed = True
+
+
+class FakeResponse:
+    """Just enough of an aiohttp response for the login helpers."""
+
+    def __init__(self, payload: dict, service_token: str = "") -> None:
+        self._payload = payload
+        self.cookies = (
+            {"serviceToken": type("Cookie", (), {"value": service_token})()}
+            if service_token
+            else {}
+        )
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args) -> None:
+        return None
+
+    async def text(self) -> str:
+        return json.dumps(self._payload)
+
+    async def read(self) -> bytes:
+        return b""
+
+
+class RecordingSession(DummySession):
+    """A DummySession that records GET calls and replays one payload."""
+
+    def __init__(self, payload: dict, service_token: str = "") -> None:
+        super().__init__()
+        self.payload = payload
+        self.service_token = service_token
+        self.calls: list[tuple[str, dict]] = []
+
+    def get(self, url, **kwargs):
+        self.calls.append((url, kwargs))
+        return FakeResponse(self.payload, self.service_token)
 
 
 URL = "https://de.api.io.mi.com/app/home/getmapfileurl"
@@ -73,6 +112,42 @@ def test_signature_matches_the_reference_implementation() -> None:
 def test_client_requires_login() -> None:
     client = XiaomiCloudClient(session=DummySession(), username="user", password="secret")  # type: ignore[arg-type]
     assert client.logged_in is False
+
+
+async def test_token_login_sends_the_same_sdk_cookies_as_password_login() -> None:
+    """A bare cookie pair is not enough: Xiaomi expects the SDK cookies too."""
+    session = RecordingSession(
+        {
+            "location": "https://sts.api.io.mi.com/sts?sid=xiaomiio",
+            "userId": "1234567890",
+            "ssecurity": base64.b64encode(b"0123456789abcdef").decode(),
+        },
+        service_token="service-token",
+    )
+    client = XiaomiCloudClient(session=session)  # type: ignore[arg-type]
+    await client.async_login_with_token("1234567890", "AbCdEf")
+
+    assert client.logged_in is True
+    url, kwargs = session.calls[0]
+    assert url.startswith("https://account.xiaomi.com/pass/serviceLogin")
+    cookies = kwargs["cookies"]
+    assert cookies["userId"] == "1234567890"
+    assert cookies["passToken"] == "AbCdEf"
+    assert cookies["sdkVersion"] == "4.2.29"
+    assert cookies["deviceId"] == client.device_id
+
+
+async def test_token_login_turns_a_captcha_response_into_a_challenge() -> None:
+    session = RecordingSession(
+        {"code": 87001, "desc": "captcha required", "captchaUrl": "/pass/captcha?ick=1"}
+    )
+    client = XiaomiCloudClient(session=session)  # type: ignore[arg-type]
+
+    with pytest.raises(XiaomiCaptchaRequired) as err:
+        await client.async_login_with_token("1234567890", "AbCdEf")
+
+    assert err.value.url == "https://account.xiaomi.com/pass/captcha?ick=1"
+    assert client.auth_url == "/pass/captcha?ick=1"
 
 
 def test_supported_models() -> None:

@@ -209,7 +209,14 @@ class XiaomiCloudClient:
                 description="both userId and passToken are required",
             )
         headers = {"User-Agent": self._agent}
-        cookies = {"userId": user_id, "passToken": pass_token}
+        # The password flow sends sdkVersion/deviceId on every account request.
+        # Do the same here: Xiaomi treats a bare userId/passToken pair from a
+        # different SDK context as a risky login and answers with a captcha.
+        cookies = {
+            **self._auth_cookies(),
+            "userId": user_id,
+            "passToken": pass_token,
+        }
         try:
             async with self._session.get(
                 f"{LOGIN_URL}?sid=xiaomiio&_json=true",
@@ -222,13 +229,22 @@ class XiaomiCloudClient:
             raise XiaomiCloudError(f"unable to reach account.xiaomi.com: {err}") from err
 
         payload = _to_json(text)
-        if not isinstance(payload, dict) or not payload.get("location"):
-            code = payload.get("code") if isinstance(payload, dict) else None
-            description = str(
-                (payload.get("desc") or payload.get("description"))
-                if isinstance(payload, dict)
-                else "token rejected by Xiaomi"
-            )
+        if not isinstance(payload, dict):
+            payload = {}
+        if not payload.get("location"):
+            code = payload.get("code")
+            description = str(payload.get("desc") or payload.get("description") or "")
+            captcha_url = payload.get("captchaUrl")
+            if captcha_url:
+                # A rejected token can still be answered with a captcha. Let the
+                # config flow show the challenge instead of a dead-end error text.
+                self._remember_captcha(str(captcha_url))
+                raise XiaomiCaptchaRequired(_absolute_auth_url(str(captcha_url)))
+            if payload.get("notificationUrl"):
+                url = str(payload["notificationUrl"])
+                self.auth_url = url
+                raise XiaomiTwoFactorRequired(url)
+            description = description or "token rejected by Xiaomi — copy fresh userId and passToken cookies from account.xiaomi.com"
             _LOGGER.warning(
                 "Xiaomi rejected the passToken: code=%s, description=%s", code, description
             )
@@ -393,7 +409,7 @@ class XiaomiCloudClient:
 
     async def async_fetch_captcha(self, url: str) -> bytes:
         """Download the captcha image Xiaomi asked for (same session/cookies)."""
-        absolute = url if url.startswith("http") else f"https://account.xiaomi.com{url}"
+        absolute = _absolute_auth_url(url)
         try:
             async with self._session.get(
                 absolute, headers={"User-Agent": self._agent}, timeout=TIMEOUT
@@ -604,6 +620,11 @@ class XiaomiCloudClient:
 # --------------------------------------------------------------------------
 # Module level helpers (also covered by tests)
 # --------------------------------------------------------------------------
+
+
+def _absolute_auth_url(url: str) -> str:
+    """Resolve a relative account.xiaomi.com link (captchas, 2FA) to a full URL."""
+    return url if url.startswith("http") else f"https://account.xiaomi.com{url}"
 
 
 def _api_url(country: str) -> str:

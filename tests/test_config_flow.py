@@ -593,6 +593,34 @@ async def test_reauth_with_browser_token(hass, config_entry, monkeypatch) -> Non
     assert config_entry.data[CONF_TOKEN] == "f" * 32
 
 
+async def test_reauth_token_captcha_shows_how_to_refresh(hass, config_entry, monkeypatch) -> None:
+    """A token that triggers a captcha is reported as expired, not as a captcha step."""
+    from custom_components.xiaomi_robot_map.cloud import XiaomiCaptchaRequired
+
+    config_entry.add_to_hass(hass)
+    hass.config_entries.async_update_entry(
+        config_entry, data={**config_entry.data, CONF_LOGIN_METHOD: "token"}
+    )
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": "reauth", "entry_id": config_entry.entry_id, "unique_id": config_entry.unique_id},
+    )
+
+    async def _token(self, user_id, pass_token):
+        raise XiaomiCaptchaRequired("/pass/captcha?ick=1")
+
+    monkeypatch.setattr(
+        "custom_components.xiaomi_robot_map.cloud.XiaomiCloudClient.async_login_with_token", _token
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {**USER_INPUT, CONF_PASSWORD: "", CONF_LOGIN_METHOD: "token", CONF_PASS_TOKEN: "123:abc"},
+    )
+    assert result["step_id"] == "reauth_confirm"
+    assert result["errors"] == {"base": "invalid_auth"}
+    assert "скопируйте свежие" in result["description_placeholders"]["detail"]
+
+
 async def test_reauth_token_needs_the_full_pair(hass, config_entry) -> None:
     """An empty browser token is rejected before any login attempt."""
     config_entry.add_to_hass(hass)

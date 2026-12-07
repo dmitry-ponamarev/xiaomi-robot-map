@@ -132,6 +132,16 @@ def _auth_detail(err: XiaomiAuthError) -> str:
     return f"Xiaomi: {err.detail}" if err.detail else ""
 
 
+def _token_rejected_detail() -> str:
+    """Explain a captcha answer to a browser-token login (no password to retry)."""
+    return (
+        "Xiaomi отклонил токен и запросил капчу. Обычно это значит, что cookies устарели "
+        "или получены в другой сессии/браузере. Войдите заново в "
+        "https://account.xiaomi.com/ и скопируйте свежие `userId` и `passToken`, "
+        "либо выберите вход по логину и паролю."
+    )
+
+
 MANUAL_DEVICE = "__manual__"
 TOKEN_RE = re.compile(r"^[0-9a-fA-F]{32}$")
 
@@ -390,9 +400,14 @@ class XiaomiRobotMapConfigFlow(ConfigFlow, domain=DOMAIN):
             try:
                 await self._async_login_and_get_devices(auth)
             except XiaomiCaptchaRequired as err:
-                _LOGGER.debug("Xiaomi requires a captcha for this login")
-                self._captcha_url = err.url
-                return await self.async_step_captcha()
+                if auth.get(CONF_PASS_TOKEN):
+                    _LOGGER.debug("Xiaomi rejected the browser token and asked for a captcha")
+                    errors["base"] = "invalid_auth"
+                    detail = _token_rejected_detail()
+                else:
+                    _LOGGER.debug("Xiaomi requires a captcha for this login")
+                    self._captcha_url = err.url
+                    return await self.async_step_captcha()
             except XiaomiTwoFactorRequired as err:
                 _LOGGER.debug("Xiaomi requires 2FA: %s", err)
                 self._two_factor_url = err.url
@@ -771,8 +786,13 @@ class XiaomiRobotMapConfigFlow(ConfigFlow, domain=DOMAIN):
                 try:
                     await self._async_login_and_get_devices(auth)
                 except XiaomiCaptchaRequired as err:
-                    self._captcha_url = err.url
-                    return await self.async_step_captcha()
+                    if auth.get(CONF_PASS_TOKEN):
+                        _LOGGER.debug("Xiaomi rejected the browser token and asked for a captcha")
+                        errors["base"] = "invalid_auth"
+                        detail = _token_rejected_detail()
+                    else:
+                        self._captcha_url = err.url
+                        return await self.async_step_captcha()
                 except XiaomiTwoFactorRequired as err:
                     self._two_factor_url = err.url
                     return await self.async_step_two_factor()
